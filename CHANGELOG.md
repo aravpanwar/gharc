@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-11
+
 ### Fixed
 - A failed write or checkpoint save (a full disk, a locked state file) now
   stops the run, drops the rows not yet saved and keeps the last good
@@ -247,6 +249,7 @@ follows [Semantic Versioning](https://semver.org/).
 - JOSS-style paper draft under `paper/`.
 - MIT license, CITATION.cff, Zenodo deposit.
 
+[0.2.1]: https://github.com/aravpanwar/gharc/releases/tag/v0.2.1
 [0.2.0]: https://github.com/aravpanwar/gharc/releases/tag/v0.2.0
 [0.1.5]: https://github.com/aravpanwar/gharc/releases/tag/v0.1.5
 [0.1.4]: https://github.com/aravpanwar/gharc/releases/tag/v0.1.4
