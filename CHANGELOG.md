@@ -27,6 +27,16 @@ follows [Semantic Versioning](https://semver.org/).
   which benchmark figures are binary megabytes, and no longer claim more than
   the benchmarks measured. Three 0.2.0 entries below are corrected the same
   way.
+- The README is rewritten as a shorter task-based guide (install, download,
+  resume, Python use, monthly downloads, how downloads work, performance),
+  and its performance figures come from a new benchmark of this release's
+  code. `benchmarks/RESULTS.md` records that round: every run recovered the
+  same events as the v0.2.0 code, and peak memory measured in a process per
+  run is about 53 MB with one worker and 57 MB with four, lower than the
+  earlier figures, which included memory left over from previous runs in
+  the same process.
+- Comments and docstrings in the package and the orchestrator example are
+  reworded in plainer terms; no code changes.
 
 ## [0.2.0] - 2026-11-18
 

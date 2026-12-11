@@ -1,11 +1,17 @@
 # Benchmark results
 
-All runs done on 2026-11-18 from a typical residential connection, against
-the code released as v0.2.0 (commit 76a24a9) and, for comparison, v0.1.5 from
-PyPI. The two versions were run back to back on the same night so that
-connection changes affect both alike. The README performance figures come
-from these numbers, and re-running the scripts in this directory should
-reproduce them within reasonable variance.
+Two rounds are recorded here, both from a typical residential connection on
+the host below. The README performance figures come from the newest one.
+
+- **2026-12-11**: the code released as v0.2.1, measured with the reworked
+  scripts, which isolate each run's process and temporary folder and compare
+  runs by event content.
+- **2026-11-18**: the code released as v0.2.0 (commit 76a24a9) and, for
+  comparison, v0.1.5 from PyPI, run back to back on the same night with the
+  earlier scripts. This round also holds the four-month re-validation.
+
+Re-running the scripts in this directory should reproduce these numbers
+within reasonable variance; connection speed moves the timings most.
 
 ## Host
 
@@ -20,7 +26,57 @@ Units: the memory and disk figures from `smoke.py`, `throughput.py` and
 compute them. The four-month table at the end comes from the Spark
 reproduction's own script, which reports decimal megabytes.
 
-## Smoke test (`smoke.py`)
+## 2026-12-11: v0.2.1 code
+
+Code at commit e3e667c (the v0.2.1 fixes; the later commits before the
+release change only comments and documentation), scripts at commit 7d0725a,
+which run every measurement in a fresh process and an empty temporary
+folder of its own. Window 2024-01-01 00:00 to 06:00 UTC, filtered to
+`apache/spark`.
+
+### Throughput (`throughput.py --repeats 2`)
+
+| Workers | Wall-clock (run 1, run 2) | Mean | Hours/sec (mean) | Events | Peak RSS (run 1, run 2) | Peak temp disk (run 1, run 2) |
+|---|---|---|---|---|---|---|
+| 1 | 61.8 s, 68.5 s | 65.1 s | 0.092 | 14 | 53.4, 52.9 MB | 84.6, 84.6 MB |
+| 4 | 52.3 s, 50.6 s | 51.4 s | 0.117 | 14 | 57.1, 57.2 MB | 146.7, 155.7 MB |
+
+### Disk (`disk.py`, JSONL output)
+
+| Workers | Wall-clock | Events | Peak RSS | Peak temp disk | Temp files at once |
+|---|---|---|---|---|---|
+| 1 | 66.0 s | 14 | 50.2 MB | 84.6 MB | 1 |
+| 4 | 44.3 s | 14 | 53.6 MB | 142.0 MB | 4 |
+
+### Smoke (`smoke.py`)
+
+7 events in 13.4 s, the same event-type breakdown as below, no other
+repository in the output and no temporary file left behind.
+
+### Notes
+
+- `compare.py` over all twelve six-hour runs of the day (two throughput and
+  two disk invocations, Parquet and JSONL, one and four workers) found
+  identical events in every one, content hash `df5f5cd05c16abda`. A run of
+  the v0.2.0 code on the same morning produced the same hash, so the v0.2.1
+  fixes did not change what is recovered. The four-worker Parquet file is
+  63,620 or 63,601 bytes depending on the order the hours finish, with the
+  same content.
+- Peak RSS measured in a fresh process per run is about 53 MB with one worker
+  and 57 MB with four. The 2026-11-18 figures below were measured with every
+  run of an invocation in one process, so a later run's peak included memory
+  an earlier run had left allocated: the four-worker figure of about 70 MB
+  there followed a one-worker run. Running the same configurations in one
+  process on 2026-12-11 reproduced that, with 70 to 72 MB.
+- Peak temporary disk at four workers ranged from 142.0 to 155.7 MB across
+  the day's runs, below the 226 to 292 MB seen on 2026-11-18; it depends on
+  which hourly files are in flight together.
+- Wall-clock times are slower than on 2026-11-18 on the same work, which is
+  the connection: the measured code path is unchanged.
+
+## 2026-11-18: v0.2.0 against v0.1.5
+
+### Smoke test (`smoke.py`)
 
 Window: 2024-01-01 00:00 to 01:00 UTC (one hour), filtered to `apache/spark`.
 
@@ -40,7 +96,7 @@ Filter is tight: the only `repo.name` value present in the output is
 `apache/spark`. Schema is stable, JSON-stringified `payload` re-parses
 cleanly. A single one-hour download is too short for its timing to mean much.
 
-## Throughput (`throughput.py`)
+### Throughput (`throughput.py`)
 
 Window: 2024-01-01 00:00 to 06:00 UTC (six hours), filtered to `apache/spark`.
 Each version ran twice, interleaved (v0.2.0, v0.1.5, ..., v0.1.5, v0.2.0).
@@ -68,7 +124,7 @@ August round: the bottleneck is HTTPS download throughput, and the link was
 slower. Peak RSS is about half the August figures (98.7 and 112.6 MB) for both
 versions alike, so that change comes from the environment, not from gharc.
 
-## Peak on-disk temp usage (`disk.py`)
+### Peak on-disk temp usage (`disk.py`)
 
 gharc creates one temporary `.json.gz` per in-flight hour, so disk scales with
 the worker count. Sampling the temp directory every 50 ms over the same 6-hour
@@ -87,7 +143,7 @@ varies from run to run, so at the default 4 workers it lands between about
 work as the others on a slow stretch of the connection, and is the reason the
 throughput comparison above is not read as a speedup.
 
-## Storage and disk footprint
+### Storage and disk footprint
 
 For the 6-hour window above (the six hourly files measured 71.1, 84.6, 62.1,
 70.9, 65.1, and 62.4 MB compressed):
@@ -100,7 +156,7 @@ stays bounded is local disk: gharc never holds a full hour on disk after
 processing it, so peak disk tracks the in-flight temp files (one per worker,
 measured in the section above) rather than the total downloaded volume.
 
-## Four-month re-validation
+### Four-month re-validation
 
 The download script of the
 [Spark reproduction](https://github.com/aravpanwar/Spark_Codebase_Evolution/tree/main/redo)
