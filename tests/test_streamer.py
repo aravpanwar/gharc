@@ -43,6 +43,33 @@ def test_process_single_hour_combined_filter_on_both_parsers(use_orjson):
     assert results == [{"type": "PushEvent", "repo": {"name": "apache/spark"}}]
 
 
+@pytest.mark.parametrize("use_orjson", [False, True])
+@pytest.mark.parametrize("filters", [
+    {"repos": ["apache/spark"]},
+    {"repos": ["apache/*"]},
+    {"repos": None, "orgs": ["apache"]},
+])
+def test_prefilter_keeps_a_match_whose_slash_is_escaped(use_orjson, filters):
+    # JSON may write "/" as "\/". The structured filter sees the decoded name,
+    # so the prefilter must not drop the line for spelling it that way.
+    if use_orjson:
+        pytest.importorskip("orjson")
+    line = b'{"type": "PushEvent", "repo": {"name": "apache\\/spark"}}'
+    with patch('gharc.streamer.HAS_ORJSON', use_orjson), \
+            patch('gharc.streamer.download_resumable', return_value=DOWNLOAD_OK), \
+            patch('gzip.open') as mock_gzip:
+        mock_file = MagicMock()
+        mock_file.__iter__.return_value = [line]
+        mock_gzip.return_value.__enter__.return_value = mock_file
+
+        results = process_single_hour(
+            datetime(2024, 1, 1, 10), event_types=["PushEvent"],
+            **{"repos": None, **filters},
+        )
+
+    assert results == [{"type": "PushEvent", "repo": {"name": "apache/spark"}}]
+
+
 @patch('gharc.streamer.time.sleep', lambda *_: None)
 @patch('gharc.streamer.download_resumable', return_value=DOWNLOAD_RETRY)
 def test_process_single_hour_raises_on_persistent_download_failure(_mock):

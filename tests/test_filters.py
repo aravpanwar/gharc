@@ -80,12 +80,21 @@ def test_prefilter_groups_cover_each_group():
         orgs=["pandas-dev"],
         actors=["bob"],
     )
-    # Repos and orgs share a group because they are combined with OR.
+    # Repos and orgs share a group because they are combined with OR, and each
+    # token with a slash also comes in its JSON-escaped spelling.
     assert groups == [
-        ["apache/spark", "apache/", "pandas-dev/"],
+        ["apache/spark", "apache/", "pandas-dev/",
+         "apache\\/spark", "apache\\/", "pandas-dev\\/"],
         ["PushEvent"],
         ["bob"],
     ]
+
+
+def test_orgs_ignore_a_repo_name_without_an_owner():
+    # Without a slash there is no owner part, so --orgs cannot match it; the
+    # prefilter, which looks for "owner/", agrees.
+    assert passes_filters({"repo": {"name": "apache"}}, orgs=["apache"]) is False
+    assert passes_filters({"repo": {"name": "apache/spark"}}, orgs=["apache"]) is True
 
 
 def test_prefilter_groups_empty_without_filters():
