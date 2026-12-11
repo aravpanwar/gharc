@@ -118,12 +118,22 @@ def test_stop_cuts_short_a_retry_backoff(serve):
     url = serve(_UnavailableHandler)
     stop = _RunStop()
 
-    with patch("gharc.streamer.get_url_for_time", return_value=url):
+    in_backoff = threading.Event()
+    real_sleep = _StoppableRetry.sleep
+
+    def noting_sleep(self, response=None):
+        # urllib3 retries the first failures at once; note when it starts a
+        # real wait, so the stop is sent during the backoff and not before it.
+        if self.get_backoff_time() > 0:
+            in_backoff.set()
+        return real_sleep(self, response)
+
+    with patch("gharc.streamer.get_url_for_time", return_value=url), \
+            patch.object(_StoppableRetry, "sleep", noting_sleep):
         thread, outcome = _run_in_thread(
             lambda: process_single_hour(datetime(2024, 1, 1), None, None, stop=stop)
         )
-        # Let urllib3 get through its first quick retries into a real backoff.
-        time.sleep(1.0)
+        assert in_backoff.wait(15), "urllib3 never started a backoff"
         stopped_at = time.monotonic()
         stop.set()
         thread.join(5)

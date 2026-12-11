@@ -152,15 +152,17 @@ def test_resume_trims_uncommitted_tail(tmp_path):
     out = tmp_path / "out.jsonl"
 
     # One committed line for hour 0, plus a stale line from an hour that was
-    # interrupted before it was checkpointed.
-    committed = json.dumps({"id": "committed"}) + "\n"
-    out.write_text(committed + json.dumps({"id": "stale"}) + "\n", encoding="utf-8")
+    # interrupted before it was checkpointed. Written as exact bytes, with
+    # Windows line endings and a non-ASCII character, so the checkpoint offset
+    # is a byte count that a text-mode write could not quietly shift.
+    committed = '{"id": "committed", "note": "café"}\r\n'.encode("utf-8")
+    out.write_bytes(committed + b'{"id": "stale"}\r\n')
 
     fingerprint = _run_fingerprint(
         datetime(2024, 1, 1, 0), datetime(2024, 1, 1, 2), None, None, None, None
     )
     marker = _RunMarker(str(out), fingerprint)
-    marker.mark_done(datetime(2024, 1, 1, 0), len(committed.encode("utf-8")))
+    marker.mark_done(datetime(2024, 1, 1, 0), len(committed))
 
     def fake_hour(dt, repos, event_types, orgs=None, actors=None, stop=None):
         return [{"id": "hour1"}]
@@ -171,9 +173,13 @@ def test_resume_trims_uncommitted_tail(tmp_path):
             None, None, str(out), 1,
         )
 
-    ids = [json.loads(line)["id"] for line in out.read_text(encoding="utf-8").splitlines()]
-    # The stale line is trimmed and hour 1 is appended once, so no duplication.
-    assert ids == ["committed", "hour1"]
+    data = out.read_bytes()
+    # The committed bytes survive exactly, the stale line is trimmed, and
+    # hour 1 is appended once, so no duplication.
+    assert data.startswith(committed)
+    rest = data[len(committed):].decode("utf-8").splitlines()
+    assert [json.loads(line)["id"] for line in rest] == ["hour1"]
+    assert b"stale" not in data
 
 
 def test_resume_errors_when_output_shorter_than_marker(tmp_path):
