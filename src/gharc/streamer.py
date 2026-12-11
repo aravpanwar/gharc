@@ -81,6 +81,15 @@ class _HourStopped(RuntimeError):
     """Raised inside a worker when the run asked in-flight hours to give up."""
 
 
+class _OutputFailed(Exception):
+    """Writing the output or saving the checkpoint failed for an hour."""
+
+    def __init__(self, ts, cause):
+        super().__init__(str(cause))
+        self.ts = ts
+        self.cause = cause
+
+
 def _raise_if_stopped(stop, url):
     if stop is not None and stop.is_set():
         raise _HourStopped(f"stopped before {url} finished")
@@ -338,22 +347,27 @@ class _RunMarker:
         return ts.isoformat() in self._done
 
     def mark_done(self, ts, offset=0):
-        self._done.add(ts.isoformat())
-        self._marker_offset = offset
+        done = self._done | {ts.isoformat()}
         # Write to a temporary file and rename it into place so a crash mid-write
         # cannot truncate the existing state and lose all completed hours. Called
         # only from the main thread, so there is no concurrent writer.
+        #
+        # The in-memory state only advances once the file is in place. If the
+        # write fails, a later save must not record this hour as done, or a
+        # rerun would trust rows that the saved offset never covered.
         tmp_path = self._path + ".tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(
                 {
                     "fingerprint": self._fingerprint,
-                    "done_hours": sorted(self._done),
-                    "committed_offset": self._marker_offset,
+                    "done_hours": sorted(done),
+                    "committed_offset": offset,
                 },
                 f,
             )
         os.replace(tmp_path, self._path)
+        self._done = done
+        self._marker_offset = offset
 
     def clear(self):
         if os.path.exists(self._path):
@@ -502,6 +516,7 @@ def process_range(start, end, repos, event_types, output, workers,
 
     if not todo:
         writer.close()
+        marker.clear()
         logger.info(f"Nothing to do; output already complete at {output}")
         return
 
@@ -533,12 +548,18 @@ def process_range(start, end, repos, event_types, output, workers,
         ) as pbar:
 
             for ts, future in _sweep_hours(executor, run_hour, todo, depth=workers * 2):
+                pbar.update(1)
                 try:
                     data = future.result()
+                except Exception as exc:
+                    failed.append(ts)
+                    tqdm.write(f"Worker exception for {ts}: {exc}")
+                    continue
+                try:
                     if data is None:
                         # No archive published for this hour (a known gap).
                         missing += 1
-                    elif data:
+                    else:
                         for record in data:
                             writer.write(record)
                     # Flush the hour's events before marking it done, so a
@@ -549,10 +570,31 @@ def process_range(start, end, repos, event_types, output, workers,
                     offset = os.path.getsize(output) if os.path.exists(output) else 0
                     marker.mark_done(ts, offset)
                 except Exception as exc:
-                    failed.append(ts)
-                    tqdm.write(f"Worker exception for {ts}: {exc}")
-                finally:
-                    pbar.update(1)
+                    raise _OutputFailed(ts, exc) from exc
+    except _OutputFailed as exc:
+        # A failed download only costs that hour, but a failed write or
+        # checkpoint leaves the output and the saved offset out of step.
+        # Carrying on would flush the stale buffer with the next hour and
+        # checkpoint an offset covering rows from an hour that is not done,
+        # which a rerun then duplicates. Stop instead: drop the unsaved rows
+        # and leave the last good checkpoint for the rerun to trim back to.
+        stop.set()
+        executor.shutdown(wait=False, cancel_futures=True)
+        writer.buffer.clear()
+        try:
+            writer.close()
+        except Exception:
+            # The output is already being abandoned; the original error is
+            # the one worth reporting.
+            pass
+        if writer.is_parquet:
+            hint = "rerun to start the window over"
+        else:
+            hint = "rerun the same command to resume from the last saved hour"
+        raise RuntimeError(
+            f"couldn't write {output} after the hour {exc.ts:%Y-%m-%d %H:00}: "
+            f"{exc.cause}; {hint}"
+        ) from exc.cause
     except KeyboardInterrupt:
         # Rows buffered for an hour that was not marked done are dropped.
         # KeyboardInterrupt is re-raised so an API caller sees the normal
