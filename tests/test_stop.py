@@ -1,9 +1,11 @@
 """Stopping a run must reach hours that are blocked in the network layer."""
 import http.server
 import socket
+import ssl
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -216,6 +218,75 @@ def test_stop_wakes_a_request_waiting_on_a_silent_proxy(scheme):
         listener.close()
 
 
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+# For an http:// URL through an https:// proxy, requests does not apply its CA
+# bundle to the proxy connection, so urllib3 warns that it is unverified.
+# gharc only downloads https:// URLs; the case is here for the cancellation.
+@pytest.mark.filterwarnings("ignore::urllib3.exceptions.InsecureRequestWarning")
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_stop_wakes_a_request_waiting_on_a_silent_tls_proxy(scheme):
+    # An https:// proxy: the connection to the proxy is wrapped in TLS first,
+    # which empties the original socket, then the request (a CONNECT for an
+    # https URL, a forwarded GET for an http URL) waits for a reply that never
+    # comes. The stop has to close the live TLS socket.
+    cert = str(FIXTURES / "test-proxy-cert.pem")
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_context.load_cert_chain(cert, str(FIXTURES / "test-proxy-key.pem"))
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    request_received = threading.Event()
+    held = []
+
+    def silent_tls_proxy():
+        conn, _ = listener.accept()
+        held.append(conn)
+        try:
+            tls = server_context.wrap_socket(conn, server_side=True)
+        except (OSError, ssl.SSLError):
+            return
+        held.append(tls)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            try:
+                chunk = tls.recv(4096)
+            except (OSError, ssl.SSLError):
+                return
+            if not chunk:
+                return
+            data += chunk
+        request_received.set()
+
+    threading.Thread(target=silent_tls_proxy, daemon=True).start()
+    proxy = f"https://127.0.0.1:{listener.getsockname()[1]}"
+    url = f"{scheme}://data.example.test/hour.json.gz"
+    stop = _RunStop()
+
+    try:
+        with patch.dict("os.environ", {"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy,
+                                       "NO_PROXY": "", "REQUESTS_CA_BUNDLE": cert}), \
+                patch("gharc.streamer.get_url_for_time", return_value=url), \
+                patch("gharc.streamer._thread_local", threading.local()):
+            thread, outcome = _run_in_thread(
+                lambda: process_single_hour(datetime(2024, 1, 1), None, None, stop=stop)
+            )
+            assert request_received.wait(10), "the proxy never received the request"
+            time.sleep(0.2)
+            stopped_at = time.monotonic()
+            stop.set()
+            thread.join(5)
+
+        assert not thread.is_alive()
+        assert time.monotonic() - stopped_at < 3
+        assert isinstance(outcome.get("error"), _HourStopped)
+    finally:
+        for conn in held:
+            conn.close()
+        listener.close()
+
+
 def test_retry_sleep_raises_once_the_worker_is_stopped():
     stop = threading.Event()
     stop.set()
@@ -233,24 +304,40 @@ def test_retry_sleep_without_a_run_falls_back_to_urllib3():
     _StoppableRetry(total=3, backoff_factor=1).sleep()
 
 
-def test_run_stop_shuts_a_socket_watched_after_it_was_set():
+def test_run_stop_closes_a_socket_watched_after_it_was_set():
     stop = _RunStop()
     stop.set()
-    shut = []
-
-    class _Sock:
-        def shutdown(self, how):
-            shut.append("shutdown")
-
-        def close(self):
-            shut.append("close")
+    sock, peer = socket.socketpair()
 
     class _Raw:
-        connection = type("C", (), {"sock": _Sock()})()
+        connection = type("C", (), {"sock": sock})()
 
     class _Response:
         raw = _Raw()
 
-    # A download that registers after the stop must not be left blocking.
-    assert stop.watch(_Response()) is None
-    assert shut == ["shutdown", "close"]
+    try:
+        # A download that registers after the stop must not be left blocking.
+        assert stop.watch(_Response()) is None
+        assert sock.fileno() == -1
+    finally:
+        sock.close()
+        peer.close()
+
+
+def test_watch_reaches_the_socket_inside_a_tls_transport_and_skips_empty_ones():
+    # TLS inside TLS arrives as urllib3's SSLTransport, which wraps the socket
+    # it reads from; a socket whose handle moved into a TLS wrapper is empty.
+    stop = _RunStop()
+    sock, peer = socket.socketpair()
+    transport = type("SSLTransportLike", (), {"socket": sock})()
+    emptied = socket.socket()
+    emptied.detach()
+
+    try:
+        assert stop.watch_socket(transport) is sock
+        assert stop.watch_socket(emptied) is None
+        stop.set()
+        assert sock.fileno() == -1
+    finally:
+        sock.close()
+        peer.close()

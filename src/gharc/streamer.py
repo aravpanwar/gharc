@@ -96,6 +96,18 @@ def _raise_if_stopped(stop, url):
         raise _HourStopped(f"stopped before {url} finished")
 
 
+def _live_socket(sock):
+    # TLS inside TLS (an HTTPS download through an https:// proxy) reaches us
+    # as urllib3's SSLTransport, which is not a socket; the socket it reads
+    # from is its `.socket`. A socket whose handle has moved into a TLS
+    # wrapper reports fileno -1, and closing it would wake nothing.
+    while sock is not None and not isinstance(sock, socket.socket):
+        sock = getattr(sock, "socket", None)
+    if sock is None or sock.fileno() == -1:
+        return None
+    return sock
+
+
 def _response_socket(response):
     # The socket is the only handle another thread can use to wake a read that
     # is blocked on a stalled link. On a kept-alive connection it stays on the
@@ -143,6 +155,7 @@ class _RunStop(threading.Event):
 
     def watch_socket(self, sock):
         """Track a socket directly; returns a handle for unwatch."""
+        sock = _live_socket(sock)
         if sock is None:
             return None
         with self._lock:
@@ -179,8 +192,11 @@ class _StoppableConnection:
     Through a proxy, an HTTPS request first asks the proxy to open a tunnel
     and waits for its answer inside connect(), before any request is sent.
     The new socket is therefore also watched from the moment it is connected
-    until connect() returns. Waiting for the TCP connection itself is still
-    bounded by the connect timeout, as there is no socket to close yet.
+    until connect() returns. With an https:// proxy, the connection is
+    wrapped in TLS before the tunnel request, which empties the original
+    socket, so the tunnel wait watches the wrapped socket that is live at
+    that point. Opening the TCP connection and the TLS handshakes are still
+    bounded by the connect timeout instead.
     """
 
     _connecting = None
@@ -199,6 +215,15 @@ class _StoppableConnection:
             if self._connecting is not None:
                 stop, watched = self._connecting
                 self._connecting = None
+                stop.unwatch(watched)
+
+    def _tunnel(self, *args, **kwargs):
+        stop = getattr(_thread_local, "stop", None)
+        watched = stop.watch_socket(self.sock) if isinstance(stop, _RunStop) else None
+        try:
+            return super()._tunnel(*args, **kwargs)
+        finally:
+            if watched is not None:
                 stop.unwatch(watched)
 
     def getresponse(self, *args, **kwargs):
