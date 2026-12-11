@@ -43,23 +43,37 @@ def test_process_single_hour_combined_filter_on_both_parsers(use_orjson):
     assert results == [{"type": "PushEvent", "repo": {"name": "apache/spark"}}]
 
 
+ESCAPED_LINES = {
+    "slash": b'{"type": "PushEvent", "actor": {"login": "gustav-victor"}, '
+             b'"repo": {"name": "apache\\/spark"}}',
+    "unicode slash": b'{"type": "PushEvent", "actor": {"login": "gustav-victor"}, '
+                     b'"repo": {"name": "apache\\u002fspark"}}',
+    "unicode login": b'{"type": "PushEvent", "actor": {"login": "\\u0067ustav-victor"}, '
+                     b'"repo": {"name": "apache/spark"}}',
+    "unicode type": b'{"type": "\\u0050ushEvent", "actor": {"login": "gustav-victor"}, '
+                    b'"repo": {"name": "apache/spark"}}',
+}
+
+
 @pytest.mark.parametrize("use_orjson", [False, True])
+@pytest.mark.parametrize("escape", sorted(ESCAPED_LINES))
 @pytest.mark.parametrize("filters", [
     {"repos": ["apache/spark"]},
     {"repos": ["apache/*"]},
-    {"repos": None, "orgs": ["apache"]},
+    {"orgs": ["apache"]},
+    {"actors": ["gustav-victor"]},
 ])
-def test_prefilter_keeps_a_match_whose_slash_is_escaped(use_orjson, filters):
-    # JSON may write "/" as "\/". The structured filter sees the decoded name,
-    # so the prefilter must not drop the line for spelling it that way.
+def test_prefilter_keeps_a_match_spelled_with_json_escapes(use_orjson, escape, filters):
+    # JSON may write "/" as "\/" and any character as "\uXXXX". The
+    # structured filter sees the decoded values, so the prefilter must not
+    # drop the line for spelling a name, login or event type that way.
     if use_orjson:
         pytest.importorskip("orjson")
-    line = b'{"type": "PushEvent", "repo": {"name": "apache\\/spark"}}'
     with patch('gharc.streamer.HAS_ORJSON', use_orjson), \
             patch('gharc.streamer.download_resumable', return_value=DOWNLOAD_OK), \
             patch('gzip.open') as mock_gzip:
         mock_file = MagicMock()
-        mock_file.__iter__.return_value = [line]
+        mock_file.__iter__.return_value = [ESCAPED_LINES[escape]]
         mock_gzip.return_value.__enter__.return_value = mock_file
 
         results = process_single_hour(
@@ -67,7 +81,8 @@ def test_prefilter_keeps_a_match_whose_slash_is_escaped(use_orjson, filters):
             **{"repos": None, **filters},
         )
 
-    assert results == [{"type": "PushEvent", "repo": {"name": "apache/spark"}}]
+    assert results == [{"type": "PushEvent", "actor": {"login": "gustav-victor"},
+                        "repo": {"name": "apache/spark"}}]
 
 
 @patch('gharc.streamer.time.sleep', lambda *_: None)

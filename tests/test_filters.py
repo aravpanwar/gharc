@@ -1,3 +1,5 @@
+import pytest
+
 from gharc.filters import (
     passes_filters,
     fast_string_check,
@@ -80,14 +82,31 @@ def test_prefilter_groups_cover_each_group():
         orgs=["pandas-dev"],
         actors=["bob"],
     )
-    # Repos and orgs share a group because they are combined with OR, and each
-    # token with a slash also comes in its JSON-escaped spelling.
+    # Repos and orgs share a group because they are combined with OR.
     assert groups == [
-        ["apache/spark", "apache/", "pandas-dev/",
-         "apache\\/spark", "apache\\/", "pandas-dev\\/"],
+        ["apache/spark", "apache/", "pandas-dev/"],
         ["PushEvent"],
         ["bob"],
     ]
+
+
+@pytest.mark.parametrize("line", [
+    '{"repo": {"name": "apache\\/spark"}}',
+    '{"repo": {"name": "apache\\u002fspark"}}',
+    b'{"repo": {"name": "apache\\u002fspark"}}',
+])
+def test_passes_prefilter_sends_escaped_lines_to_the_parser(line):
+    # Escapes can disguise any token, so the line must reach the parser even
+    # though no token appears literally.
+    groups = prefilter_groups(repos=["apache/spark"])
+    if isinstance(line, bytes):
+        groups = [[t.encode() for t in tokens] for tokens in groups]
+    assert passes_prefilter(line, groups) is True
+
+
+def test_passes_prefilter_still_rejects_unescaped_non_matches():
+    groups = prefilter_groups(repos=["apache/spark"])
+    assert passes_prefilter('{"repo": {"name": "someone/else"}}', groups) is False
 
 
 def test_orgs_ignore_a_repo_name_without_an_owner():

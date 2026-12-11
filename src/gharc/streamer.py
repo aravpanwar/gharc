@@ -96,6 +96,18 @@ def _raise_if_stopped(stop, url):
         raise _HourStopped(f"stopped before {url} finished")
 
 
+def _live_socket(sock):
+    # TLS inside TLS (an HTTPS download through an https:// proxy) reaches us
+    # as urllib3's SSLTransport, which is not a socket; the socket it reads
+    # from is its `.socket`. A socket whose handle has moved into a TLS
+    # wrapper reports fileno -1, and closing it would wake nothing.
+    while sock is not None and not isinstance(sock, socket.socket):
+        sock = getattr(sock, "socket", None)
+    if sock is None or sock.fileno() == -1:
+        return None
+    return sock
+
+
 def _response_socket(response):
     # The socket is the only handle another thread can use to wake a read that
     # is blocked on a stalled link. On a kept-alive connection it stays on the
@@ -143,6 +155,7 @@ class _RunStop(threading.Event):
 
     def watch_socket(self, sock):
         """Track a socket directly; returns a handle for unwatch."""
+        sock = _live_socket(sock)
         if sock is None:
             return None
         with self._lock:
@@ -175,7 +188,43 @@ class _StoppableConnection:
     the read timeout. The connection itself watches its socket while it waits
     for the headers, using the stop signal that process_single_hour leaves on
     the worker thread.
+
+    Through a proxy, an HTTPS request first asks the proxy to open a tunnel
+    and waits for its answer inside connect(), before any request is sent.
+    The new socket is therefore also watched from the moment it is connected
+    until connect() returns. With an https:// proxy, the connection is
+    wrapped in TLS before the tunnel request, which empties the original
+    socket, so the tunnel wait watches the wrapped socket that is live at
+    that point. Opening the TCP connection and the TLS handshakes are still
+    bounded by the connect timeout instead.
     """
+
+    _connecting = None
+
+    def _new_conn(self, *args, **kwargs):
+        sock = super()._new_conn(*args, **kwargs)
+        stop = getattr(_thread_local, "stop", None)
+        if isinstance(stop, _RunStop):
+            self._connecting = (stop, stop.watch_socket(sock))
+        return sock
+
+    def connect(self, *args, **kwargs):
+        try:
+            return super().connect(*args, **kwargs)
+        finally:
+            if self._connecting is not None:
+                stop, watched = self._connecting
+                self._connecting = None
+                stop.unwatch(watched)
+
+    def _tunnel(self, *args, **kwargs):
+        stop = getattr(_thread_local, "stop", None)
+        watched = stop.watch_socket(self.sock) if isinstance(stop, _RunStop) else None
+        try:
+            return super()._tunnel(*args, **kwargs)
+        finally:
+            if watched is not None:
+                stop.unwatch(watched)
 
     def getresponse(self, *args, **kwargs):
         stop = getattr(_thread_local, "stop", None)
@@ -208,10 +257,22 @@ class _StoppableAdapter(HTTPAdapter):
 
     def init_poolmanager(self, *args, **kwargs):
         super().init_poolmanager(*args, **kwargs)
-        self.poolmanager.pool_classes_by_scheme = {
-            "http": _StoppableHTTPConnectionPool,
-            "https": _StoppableHTTPSConnectionPool,
-        }
+        self.poolmanager.pool_classes_by_scheme = _STOPPABLE_POOLS
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        # Requests through a proxy (HTTP_PROXY, HTTPS_PROXY or the system
+        # settings) use a separate manager, which needs the same pools. SOCKS
+        # proxies bring their own pool classes and keep them.
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        if not proxy.lower().startswith("socks"):
+            manager.pool_classes_by_scheme = _STOPPABLE_POOLS
+        return manager
+
+
+_STOPPABLE_POOLS = {
+    "http": _StoppableHTTPConnectionPool,
+    "https": _StoppableHTTPSConnectionPool,
+}
 
 
 def download_resumable(url: str, temp_path: str, session: requests.Session,
