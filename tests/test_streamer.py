@@ -43,6 +43,33 @@ def test_process_single_hour_combined_filter_on_both_parsers(use_orjson):
     assert results == [{"type": "PushEvent", "repo": {"name": "apache/spark"}}]
 
 
+@pytest.mark.parametrize("use_orjson", [False, True])
+@pytest.mark.parametrize("filters", [
+    {"repos": ["apache/spark"]},
+    {"repos": ["apache/*"]},
+    {"repos": None, "orgs": ["apache"]},
+])
+def test_prefilter_keeps_a_match_whose_slash_is_escaped(use_orjson, filters):
+    # JSON may write "/" as "\/". The structured filter sees the decoded name,
+    # so the prefilter must not drop the line for spelling it that way.
+    if use_orjson:
+        pytest.importorskip("orjson")
+    line = b'{"type": "PushEvent", "repo": {"name": "apache\\/spark"}}'
+    with patch('gharc.streamer.HAS_ORJSON', use_orjson), \
+            patch('gharc.streamer.download_resumable', return_value=DOWNLOAD_OK), \
+            patch('gzip.open') as mock_gzip:
+        mock_file = MagicMock()
+        mock_file.__iter__.return_value = [line]
+        mock_gzip.return_value.__enter__.return_value = mock_file
+
+        results = process_single_hour(
+            datetime(2024, 1, 1, 10), event_types=["PushEvent"],
+            **{"repos": None, **filters},
+        )
+
+    assert results == [{"type": "PushEvent", "repo": {"name": "apache/spark"}}]
+
+
 @patch('gharc.streamer.time.sleep', lambda *_: None)
 @patch('gharc.streamer.download_resumable', return_value=DOWNLOAD_RETRY)
 def test_process_single_hour_raises_on_persistent_download_failure(_mock):
@@ -125,15 +152,17 @@ def test_resume_trims_uncommitted_tail(tmp_path):
     out = tmp_path / "out.jsonl"
 
     # One committed line for hour 0, plus a stale line from an hour that was
-    # interrupted before it was checkpointed.
-    committed = json.dumps({"id": "committed"}) + "\n"
-    out.write_text(committed + json.dumps({"id": "stale"}) + "\n", encoding="utf-8")
+    # interrupted before it was checkpointed. Written as exact bytes, with
+    # Windows line endings and a non-ASCII character, so the checkpoint offset
+    # is a byte count that a text-mode write could not quietly shift.
+    committed = '{"id": "committed", "note": "café"}\r\n'.encode("utf-8")
+    out.write_bytes(committed + b'{"id": "stale"}\r\n')
 
     fingerprint = _run_fingerprint(
         datetime(2024, 1, 1, 0), datetime(2024, 1, 1, 2), None, None, None, None
     )
     marker = _RunMarker(str(out), fingerprint)
-    marker.mark_done(datetime(2024, 1, 1, 0), len(committed.encode("utf-8")))
+    marker.mark_done(datetime(2024, 1, 1, 0), len(committed))
 
     def fake_hour(dt, repos, event_types, orgs=None, actors=None, stop=None):
         return [{"id": "hour1"}]
@@ -144,9 +173,13 @@ def test_resume_trims_uncommitted_tail(tmp_path):
             None, None, str(out), 1,
         )
 
-    ids = [json.loads(line)["id"] for line in out.read_text(encoding="utf-8").splitlines()]
-    # The stale line is trimmed and hour 1 is appended once, so no duplication.
-    assert ids == ["committed", "hour1"]
+    data = out.read_bytes()
+    # The committed bytes survive exactly, the stale line is trimmed, and
+    # hour 1 is appended once, so no duplication.
+    assert data.startswith(committed)
+    rest = data[len(committed):].decode("utf-8").splitlines()
+    assert [json.loads(line)["id"] for line in rest] == ["hour1"]
+    assert b"stale" not in data
 
 
 def test_resume_errors_when_output_shorter_than_marker(tmp_path):

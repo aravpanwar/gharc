@@ -6,13 +6,45 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- A failed write or checkpoint save (a full disk, a locked state file) now
+  stops the run, drops the rows not yet saved and keeps the last good
+  checkpoint, so the rerun resumes without duplicating rows. Before, the run
+  carried on and the rerun could write some rows twice. A rerun that finds
+  every hour already done also removes the state file.
+- The prefilter keeps lines that spell a repository or owner with an escaped
+  slash (`apache\/spark`, valid JSON for the same name), and `--orgs` no
+  longer matches a repository name that has no owner part, so the prefilter
+  and the full filter agree.
+- Ctrl+C also reaches a request still waiting for the server's response
+  headers, instead of waiting out the 134-second read timeout.
+- `gharc convert` removes its temporary file even when writing the Parquet
+  footer fails.
+
+### Changed
+- The README, `CITATION.cff` and `benchmarks/RESULTS.md` describe each hour
+  as downloaded to a temporary file rather than streamed through memory, say
+  which benchmark figures are binary megabytes, and no longer claim more than
+  the benchmarks measured. Three 0.2.0 entries below are corrected the same
+  way.
+- The README is rewritten as a shorter task-based guide (install, download,
+  resume, Python use, monthly downloads, how downloads work, performance),
+  and its performance figures come from a new benchmark of this release's
+  code. `benchmarks/RESULTS.md` records that round: every run recovered the
+  same events as the v0.2.0 code, and peak memory measured in a process per
+  run is about 53 MB with one worker and 57 MB with four, lower than the
+  earlier figures, which included memory left over from previous runs in
+  the same process.
+- Comments and docstrings in the package and the orchestrator example are
+  reworded in plainer terms; no code changes.
+
 ## [0.2.0] - 2026-11-18
 
 ### Added
 - The benchmarks are re-measured for this release, side by side with v0.1.5
   on the same night, and the README performance section records a four-month
   re-validation (January to April 2024, 2,904 hourly files) that recovered
-  exactly the events of the published 0.1.4 run in every month.
+  exactly the event counts of the published 0.1.4 run in every month.
 
 ### Removed
 - The paper (`paper/`, its PDFs and the Paper workflow). The architecture
@@ -30,7 +62,8 @@ follows [Semantic Versioning](https://semver.org/).
   On Windows the interrupt previously registered only when the next hour
   finished; it now registers within half a second. A download stalled on a
   dead connection and urllib3's retry backoff through a run of 503s no longer
-  hold the exit until they time out.
+  hold the exit until they time out. A request still waiting for its response
+  headers was not covered until the following release.
 - `passes_filters` treats a null `repo` or `actor` as a non-match rather than
   raising `AttributeError`.
 
@@ -38,12 +71,13 @@ follows [Semantic Versioning](https://semver.org/).
 - The byte-level prefilter requires a token from every active filter group
   (repositories and owners, event types, actors) instead of any token at all.
   Pairing a repository with a common event type no longer sends every event of
-  that type to the JSON parser: on a sampled 2024 hour,
+  that type to the JSON parser: on the 2024-01-02 15:00 UTC hour,
   `--repos apache/spark --event-types PushEvent` parsed 1 line instead of
   136,796, with the same result. `gharc.filters.prefilter_tokens` is replaced
   by `prefilter_groups` and `passes_prefilter`.
 - `process_range` queues two hours per worker at a time instead of the whole
-  window, so its memory and polling cost no longer grow with window length.
+  window, so the futures it holds and its polling cost no longer grow with
+  window length.
 - Error messages share one form: lowercase, leading with what was expected or
   what failed. The download failure hint names the `--debug` flag.
 - `examples/orchestrator.py` accepts and forwards `--orgs` and `--actors`, and
@@ -51,7 +85,8 @@ follows [Semantic Versioning](https://semver.org/).
 - CI covers Python 3.10 through 3.14 on Linux plus Windows, with orjson
   installed so both JSON parsing paths are tested.
 - The source distribution no longer bundles the paper, benchmarks or CI
-  configuration, which brings it from about 459 KB to 39 KB.
+  configuration, which brings the published source distribution from 305 KB
+  (0.1.5) to 45 KB (0.2.0).
 - The default `convert --batch-size` and writer buffer are 10,034 rows, a
   download is attempted 14 times before its hour fails, and the connect and
   read timeouts are 34 and 134 seconds.

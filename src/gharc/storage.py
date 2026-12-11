@@ -13,10 +13,8 @@ from .utils import logger
 # this, a run whose first batch lacked `org` would reject every later batch that
 # carried it, dropping those events or leaving a half-written file.
 #
-# Any top-level field outside this set is preserved as JSON in an `other`
-# column rather than dropped, mirroring how the GHArchive BigQuery mirror keeps
-# unrecognized fields. This keeps the Parquet output lossless and consistent
-# with the JSONL output even if GitHub adds a field we do not model.
+# Store unrecognized top-level fields as JSON in `other`, so the Parquet
+# output keeps every field the JSONL output keeps, even one GitHub adds later.
 EVENT_TOP_LEVEL = [
     "id",
     "type",
@@ -124,9 +122,8 @@ class DataWriter:
     def close(self):
         """Flush remaining events and close the underlying writer.
 
-        If nothing matched the filters, still emit a valid empty output so a
-        zero-match run leaves a 0-row file rather than nothing at all, which
-        previously made a clean run look indistinguishable from a broken one.
+        Write a valid empty file when no events match, so a run that matched
+        nothing still leaves an output to read.
         """
         self.flush()
         if self.is_parquet:
@@ -229,17 +226,28 @@ def jsonl_to_parquet(input_path: str, output_path: str, batch_size: int = 10034)
             pq.write_table(EVENT_SCHEMA.empty_table(), tmp_path, compression='snappy')
 
         if writer is not None:
-            writer.close()
-            writer = None
+            # Detach before closing: if writing the footer fails, the cleanup
+            # below must not try to close the same writer a second time.
+            closing, writer = writer, None
+            closing.close()
         # The rename stays inside the cleanup so a destination that cannot be
         # replaced (open in another program on Windows, or a directory) does
         # not leave a full-size temporary file behind.
         os.replace(tmp_path, output_path)
     except BaseException:
-        if writer is not None:
-            writer.close()
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        # Cleanup must not replace the error that got us here, and the
+        # temporary file goes even if closing the writer fails again.
+        try:
+            if writer is not None:
+                writer.close()
+        except Exception:
+            pass
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError as exc:
+                logger.warning(f"couldn't remove temporary file {tmp_path}: {exc}")
         raise
 
     logger.info(f"Converted {rows_written:,} rows from {input_path} to {output_path}")

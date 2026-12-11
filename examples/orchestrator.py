@@ -37,8 +37,8 @@ def main():
     p.add_argument("--output-dir", default="./gharc_out", help="Output directory")
     p.add_argument("--workers", type=int, default=4)
     args = p.parse_args()
-    # Without a repository, owner or actor filter every month would pull the
-    # whole archive, which is never what a month-by-month batch is for.
+    # Require a repository, owner, or actor filter before starting monthly
+    # downloads; without one every month would keep the whole archive.
     if not (args.repos or args.orgs or args.actors):
         p.error("expected at least one of --repos, --orgs or --actors")
 

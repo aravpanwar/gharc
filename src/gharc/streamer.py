@@ -9,6 +9,8 @@ import socket
 import tempfile
 from datetime import datetime
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.util.retry import Retry
 from tqdm import tqdm
 from .utils import get_url_for_time, date_range, logger
@@ -25,12 +27,11 @@ _thread_local = threading.local()
 
 
 class _StoppableRetry(Retry):
-    """urllib3 retry policy whose backoff sleep gives way to a stopped run.
+    """Let the run's stop signal interrupt urllib3's retry delay.
 
-    urllib3 sleeps inside the request call between retries, up to about half
-    a minute through a burst of 503s, where the run's stop signal cannot
-    otherwise reach it. Waiting on the worker's stop event instead lets Ctrl+C
-    cut the backoff short.
+    urllib3 waits inside the request call between retries, up to about half a
+    minute through a burst of 503s. Waiting on the worker's stop signal
+    instead lets Ctrl+C end that wait.
     """
 
     def sleep(self, response=None):
@@ -55,13 +56,13 @@ def get_robust_session():
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=["HEAD", "GET", "OPTIONS"]
     )
-    adapter = HTTPAdapter(max_retries=retry_strategy)
+    adapter = _StoppableAdapter(max_retries=retry_strategy)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     return session
 
 def _session_for_thread() -> requests.Session:
-    # One session per worker thread so connection pooling actually kicks in.
+    # Reuse one HTTP session per worker to retain its connection pool.
     session = getattr(_thread_local, "session", None)
     if session is None:
         session = get_robust_session()
@@ -79,6 +80,15 @@ DOWNLOAD_ATTEMPTS = 14
 
 class _HourStopped(RuntimeError):
     """Raised inside a worker when the run asked in-flight hours to give up."""
+
+
+class _OutputFailed(Exception):
+    """Writing the output or saving the checkpoint failed for an hour."""
+
+    def __init__(self, ts, cause):
+        super().__init__(str(cause))
+        self.ts = ts
+        self.cause = cause
 
 
 def _raise_if_stopped(stop, url):
@@ -129,7 +139,10 @@ class _RunStop(threading.Event):
 
     def watch(self, response):
         """Track a streaming response's socket; returns a handle for unwatch."""
-        sock = _response_socket(response)
+        return self.watch_socket(_response_socket(response))
+
+    def watch_socket(self, sock):
+        """Track a socket directly; returns a handle for unwatch."""
         if sock is None:
             return None
         with self._lock:
@@ -153,6 +166,54 @@ class _RunStop(threading.Event):
             _shut(sock)
 
 
+class _StoppableConnection:
+    """Mixin that lets a stop reach a request still waiting for its headers.
+
+    requests hands back a response only once the headers have arrived, so the
+    response's socket can be watched only after that. A server that accepts
+    the request and never answers would otherwise hold a stopped worker until
+    the read timeout. The connection itself watches its socket while it waits
+    for the headers, using the stop signal that process_single_hour leaves on
+    the worker thread.
+    """
+
+    def getresponse(self, *args, **kwargs):
+        stop = getattr(_thread_local, "stop", None)
+        watched = stop.watch_socket(self.sock) if isinstance(stop, _RunStop) else None
+        try:
+            return super().getresponse(*args, **kwargs)
+        finally:
+            if watched is not None:
+                stop.unwatch(watched)
+
+
+class _StoppableHTTPConnection(_StoppableConnection, HTTPConnection):
+    pass
+
+
+class _StoppableHTTPSConnection(_StoppableConnection, HTTPSConnection):
+    pass
+
+
+class _StoppableHTTPConnectionPool(HTTPConnectionPool):
+    ConnectionCls = _StoppableHTTPConnection
+
+
+class _StoppableHTTPSConnectionPool(HTTPSConnectionPool):
+    ConnectionCls = _StoppableHTTPSConnection
+
+
+class _StoppableAdapter(HTTPAdapter):
+    """requests adapter whose connections let a stop wake the header wait."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {
+            "http": _StoppableHTTPConnectionPool,
+            "https": _StoppableHTTPSConnectionPool,
+        }
+
+
 def download_resumable(url: str, temp_path: str, session: requests.Session,
                        stop: threading.Event = None) -> str:
     """Download a file with resume capability.
@@ -170,7 +231,7 @@ def download_resumable(url: str, temp_path: str, session: requests.Session,
         if current_size > 0:
             resume_header = {'Range': f'bytes={current_size}-'}
             mode = 'ab'
-            # Only log resume if it's significant to keep bar clean
+            # Log resume offsets above 1 MiB.
             if current_size > 1024 * 1024:
                 tqdm.write(f"   Resuming from {current_size/(1024*1024):.1f} MB")
 
@@ -230,10 +291,9 @@ def _sweep_archive(path, url, groups, repos, event_types, orgs, actors, stop):
     except _HourStopped:
         raise
     except Exception as e:
-        # A gzip-level error means the download is truncated or corrupt, so
-        # the events collected so far are an incomplete view of the hour.
-        # Raise rather than return a partial result, so the hour is retried
-        # on resume instead of being recorded as complete.
+        # A gzip read error means the download is truncated or corrupt, so the
+        # events read so far are incomplete. Fail the hour on a gzip read
+        # error so a JSONL rerun retries it instead of recording it as done.
         raise RuntimeError(f"couldn't read archive {url}: {e}") from e
     return results
 
@@ -248,7 +308,9 @@ def process_single_hour(dt: datetime, repos: list, event_types: list,
     an absent hour apart from an hour that simply had no matches. Setting
     ``stop`` from another thread makes the hour raise at its next downloaded
     chunk, retry, backoff or archive line; a run's ``_RunStop`` also wakes a
-    read that is blocked on a stalled connection.
+    read that is blocked on a stalled connection, including one still waiting
+    for the response headers. Opening a connection is bounded by the connect
+    timeout instead.
     """
     url = get_url_for_time(dt)
     groups = prefilter_groups(repos, event_types, orgs, actors)
@@ -260,8 +322,9 @@ def process_single_hour(dt: datetime, repos: list, event_types: list,
     session = _session_for_thread()
     fd, temp_path = tempfile.mkstemp(suffix=".json.gz")
     os.close(fd)
-    # The retry policy's backoff sleep runs deep inside requests, so it finds
-    # this hour's stop signal through the worker thread instead.
+    # The retry policy and the connections run inside requests, where no
+    # argument can reach them, so they read the stop signal from thread-local
+    # state.
     _thread_local.stop = stop
 
     try:
@@ -279,9 +342,8 @@ def process_single_hour(dt: datetime, repos: list, event_types: list,
             else:
                 time.sleep(2)
         else:
-            # A persistent download failure is a real failure, not an empty
-            # hour. Raise so the run reports it and (for JSONL output) retries
-            # this hour on resume, rather than silently dropping it.
+            # Fail the hour after the last attempt for the same reason: a
+            # JSONL rerun retries it instead of recording it as empty.
             raise RuntimeError(
                 f"failed to download {url} after {DOWNLOAD_ATTEMPTS} attempts "
                 f"(run with --debug for details)"
@@ -308,9 +370,8 @@ class _RunMarker:
         self._path = str(output_path) + ".state.json"
         self._fingerprint = fingerprint
         self._done = set()
-        # Byte length of the JSONL output at the last completed hour. Rows
-        # written past this offset belong to an hour that was interrupted
-        # before it was marked done, so a resume trims back to here.
+        # The JSONL output size in bytes, recorded after flushing the last
+        # completed hour. A resume truncates any bytes past it.
         self._marker_offset = 0
         if os.path.exists(self._path):
             try:
@@ -338,22 +399,27 @@ class _RunMarker:
         return ts.isoformat() in self._done
 
     def mark_done(self, ts, offset=0):
-        self._done.add(ts.isoformat())
-        self._marker_offset = offset
+        done = self._done | {ts.isoformat()}
         # Write to a temporary file and rename it into place so a crash mid-write
         # cannot truncate the existing state and lose all completed hours. Called
         # only from the main thread, so there is no concurrent writer.
+        #
+        # The in-memory state only advances once the file is in place. If the
+        # write fails, a later save must not record this hour as done, or a
+        # rerun would trust rows that the saved offset never covered.
         tmp_path = self._path + ".tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(
                 {
                     "fingerprint": self._fingerprint,
-                    "done_hours": sorted(self._done),
-                    "committed_offset": self._marker_offset,
+                    "done_hours": sorted(done),
+                    "committed_offset": offset,
                 },
                 f,
             )
         os.replace(tmp_path, self._path)
+        self._done = done
+        self._marker_offset = offset
 
     def clear(self):
         if os.path.exists(self._path):
@@ -399,14 +465,13 @@ def _sweep_hours(executor, run_hour, hours, depth, interval=0.5):
     """Run hours on the executor and yield ``(hour, future)`` as each finishes.
 
     Only ``depth`` hours are queued at a time, and the next one is submitted as
-    each finishes. Submitting a whole window up front made every wait below
-    rescan all of its queued futures, a cost that grew with the window (over a
-    third of a core for ten years of hours), and held them all in memory.
+    each finishes. The limit bounds the number of futures each wait watches;
+    with a whole window queued up front, every wait rescanned all of them (over
+    a third of a core for ten years of hours).
 
-    The wait wakes at least every ``interval`` seconds because otherwise it
-    blocks on a lock that Ctrl+C cannot break on Windows, so an interrupt would
-    only land when the next hour happened to finish. Waking up regularly
-    returns control to the interpreter, which raises KeyboardInterrupt at once.
+    The wait times out every ``interval`` seconds because an untimed wait
+    blocks on a lock that Ctrl+C cannot interrupt on Windows. The timeout
+    returns control to the interpreter, which then raises KeyboardInterrupt.
     """
     hours = iter(hours)
     pending = {}
@@ -429,12 +494,12 @@ def _sweep_hours(executor, run_hour, hours, depth, interval=0.5):
 
 
 def _reconcile_jsonl_marker(output, marker_offset):
-    """Line up a JSONL output with its resume checkpoint before appending.
+    """Truncate a JSONL output to its resume checkpoint before appending.
 
-    Rows past ``marker_offset`` belong to an hour that was interrupted
-    before it was marked done, so they are trimmed to keep resume exactly-once.
-    An output shorter than the checkpoint means it was truncated or deleted, so
-    the checkpoint can no longer be trusted and the run stops with an error.
+    Bytes past ``marker_offset`` belong to an hour that was not recorded as
+    done, so they are truncated and the hour is written once. An output
+    shorter than the checkpoint was truncated or deleted after the checkpoint
+    was written, so the checkpoint no longer matches it and the run stops.
     """
     size = os.path.getsize(output) if os.path.exists(output) else 0
     if size < marker_offset:
@@ -502,21 +567,16 @@ def process_range(start, end, repos, event_types, output, workers,
 
     if not todo:
         writer.close()
+        marker.clear()
         logger.info(f"Nothing to do; output already complete at {output}")
         return
 
     failed = []
     missing = 0
-    # Own the executor explicitly rather than through a `with` block: on
-    # Ctrl+C we want to cancel the hours that have not started yet, but a
-    # `with` block's exit calls shutdown(wait=True), which drains the whole
-    # queue instead. On a long run that means Ctrl+C would keep downloading
-    # for a long time before stopping.
-    #
-    # Cancelling only covers hours still queued. The hours already running are
-    # told to give up through `stop`, because otherwise the final
-    # shutdown(wait=True) would sit until each in-flight download and parse
-    # finished on its own.
+    # Manage the executor directly rather than with a `with` block, whose exit
+    # calls shutdown(wait=True) and would keep downloading every queued hour
+    # after Ctrl+C. Pending hours can be cancelled; hours already running
+    # cannot, so they are told to stop through `stop`.
     stop = _RunStop()
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
 
@@ -533,26 +593,52 @@ def process_range(start, end, repos, event_types, output, workers,
         ) as pbar:
 
             for ts, future in _sweep_hours(executor, run_hour, todo, depth=workers * 2):
+                pbar.update(1)
                 try:
                     data = future.result()
+                except Exception as exc:
+                    failed.append(ts)
+                    tqdm.write(f"Worker exception for {ts}: {exc}")
+                    continue
+                try:
                     if data is None:
                         # No archive published for this hour (a known gap).
                         missing += 1
-                    elif data:
+                    else:
                         for record in data:
                             writer.write(record)
-                    # Flush the hour's events before marking it done, so a
-                    # restart can skip the hour and trust what is on disk. The
-                    # byte offset is recorded with the hour so a resume can trim
-                    # a partially written hour and stay exactly-once.
+                    # Record the output size in bytes after flushing the hour,
+                    # so a resume can skip the hour and truncate anything a
+                    # later, unfinished hour wrote past it.
                     writer.flush()
                     offset = os.path.getsize(output) if os.path.exists(output) else 0
                     marker.mark_done(ts, offset)
                 except Exception as exc:
-                    failed.append(ts)
-                    tqdm.write(f"Worker exception for {ts}: {exc}")
-                finally:
-                    pbar.update(1)
+                    raise _OutputFailed(ts, exc) from exc
+    except _OutputFailed as exc:
+        # A failed download only costs that hour, but a failed write or
+        # checkpoint leaves the output and the saved offset out of step.
+        # Carrying on would flush the stale buffer with the next hour and
+        # checkpoint an offset covering rows from an hour that is not done,
+        # which a rerun then duplicates. Stop instead: drop the unsaved rows
+        # and leave the last good checkpoint for the rerun to trim back to.
+        stop.set()
+        executor.shutdown(wait=False, cancel_futures=True)
+        writer.buffer.clear()
+        try:
+            writer.close()
+        except Exception:
+            # The output is already being abandoned; the original error is
+            # the one worth reporting.
+            pass
+        if writer.is_parquet:
+            hint = "rerun to start the window over"
+        else:
+            hint = "rerun the same command to resume from the last saved hour"
+        raise RuntimeError(
+            f"couldn't write {output} after the hour {exc.ts:%Y-%m-%d %H:00}: "
+            f"{exc.cause}; {hint}"
+        ) from exc.cause
     except KeyboardInterrupt:
         # Rows buffered for an hour that was not marked done are dropped.
         # KeyboardInterrupt is re-raised so an API caller sees the normal

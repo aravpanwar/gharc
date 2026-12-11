@@ -1,6 +1,11 @@
 def _repo_owner(repo_name: str):
-    """Return the owner portion of an ``owner/name`` repository string."""
-    if not repo_name:
+    """Return the owner portion of an ``owner/name`` repository string.
+
+    A name without a slash has no owner part. Treating the whole name as the
+    owner would let ``--orgs`` match it while the prefilter, which looks for
+    ``owner/``, drops the line, so the two filters would disagree.
+    """
+    if not repo_name or '/' not in repo_name:
         return None
     return repo_name.split('/', 1)[0]
 
@@ -33,9 +38,8 @@ def passes_filters(event_dict: dict, repos: list = None, event_types: list = Non
     are separate groups that must also match when given. A group left as None is
     ignored (pass-through).
     """
-    # A nested object can be null as well as absent, especially in events
-    # built by hand rather than read from the archive, so `or {}` covers both
-    # shapes and a null repo or actor is a plain non-match.
+    # Treat missing and null repository or actor objects as non-matches when
+    # their filters are active; `or {}` covers both shapes.
     if repos or orgs:
         repo_name = (event_dict.get('repo') or {}).get('name')
         if not _repo_selected(repo_name, repos, orgs):
@@ -62,10 +66,17 @@ def prefilter_groups(repos: list = None, event_types: list = None,
     a superset test: it may admit a line the structured filter later rejects,
     but it never drops a real match. With no filters the result is empty and
     every line is parsed.
+
+    Tokens are matched against the raw JSON text, so they must be spelled the
+    way the JSON spells them. JSON may write ``/`` as ``\\/``, so each
+    repository and owner token also comes in that escaped form. Repository
+    names, logins and event types are otherwise plain ASCII that JSON encoders
+    write as-is; a line spelling them with ``\\u`` escapes would be missed.
     """
     groups = []
     repo_tokens = [p[:-1] if p.endswith('/*') else p for p in repos or []]
     repo_tokens += [owner + '/' for owner in orgs or []]
+    repo_tokens += [t.replace('/', '\\/') for t in repo_tokens if '/' in t]
     for tokens in (repo_tokens, list(event_types or []), list(actors or [])):
         if tokens:
             groups.append(tokens)
