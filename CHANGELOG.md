@@ -6,6 +6,11 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- The PyPI summary says what gharc does, matching the README's opening
+  line. The old summary said gharc pulls slices "without holding raw hours
+  on disk", but each worker holds one raw hour on disk while filtering it.
+
 ## [0.2.1] - 2026-12-11
 
 ### Fixed
