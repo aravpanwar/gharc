@@ -11,9 +11,8 @@ from .storage import jsonl_to_parquet
 def _purify_csv(raw):
     """Split a comma-separated option into a clean list, dropping blanks.
 
-    Returns None when nothing usable is left. This keeps a value like
-    "apache/spark,,foo" from leaving an empty token, which would make the
-    byte-level pre-filter match every line and quietly lose the optimization.
+    Returns None when nothing usable is left. Drop blank entries, as in
+    "apache/spark,,foo", so an empty string cannot satisfy a prefilter group.
     """
     if not raw:
         return None

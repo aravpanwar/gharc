@@ -13,10 +13,8 @@ from .utils import logger
 # this, a run whose first batch lacked `org` would reject every later batch that
 # carried it, dropping those events or leaving a half-written file.
 #
-# Any top-level field outside this set is preserved as JSON in an `other`
-# column rather than dropped, mirroring how the GHArchive BigQuery mirror keeps
-# unrecognized fields. This keeps the Parquet output lossless and consistent
-# with the JSONL output even if GitHub adds a field we do not model.
+# Store unrecognized top-level fields as JSON in `other`, so the Parquet
+# output keeps every field the JSONL output keeps, even one GitHub adds later.
 EVENT_TOP_LEVEL = [
     "id",
     "type",
@@ -124,9 +122,8 @@ class DataWriter:
     def close(self):
         """Flush remaining events and close the underlying writer.
 
-        If nothing matched the filters, still emit a valid empty output so a
-        zero-match run leaves a 0-row file rather than nothing at all, which
-        previously made a clean run look indistinguishable from a broken one.
+        Write a valid empty file when no events match, so a run that matched
+        nothing still leaves an output to read.
         """
         self.flush()
         if self.is_parquet:
