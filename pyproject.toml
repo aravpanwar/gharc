@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gharc"
 dynamic = ["version"]
-description = "Pull filtered slices of the GitHub Archive without holding raw hours on disk."
+description = "Filter GitHub Archive events by repository, owner, actor, or event type and write the matches to Parquet or JSONL."
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [
