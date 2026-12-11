@@ -10,6 +10,7 @@ recovered, so two runs can be compared by content and not only by count.
 import hashlib
 import importlib.util
 import json
+import multiprocessing
 import os
 import platform
 import subprocess
@@ -27,6 +28,7 @@ import pyarrow.parquet as pq
 
 import gharc
 from gharc.streamer import process_range
+from gharc.utils import setup_logging
 
 HERE = Path(__file__).resolve().parent
 RESULTS_ROOT = HERE / "results"
@@ -140,7 +142,21 @@ def sweep_output(path):
 
 
 def measure_run(run_dir, name, start, end, repos, workers, suffix):
-    """Run gharc once over [start, end) and return its measurements."""
+    """Run gharc once over [start, end) and return its measurements.
+
+    Each run happens in a fresh child process. Peak RSS covers the whole
+    process, so runs sharing one process would each include whatever earlier
+    runs left allocated, and a later run would look heavier than the same
+    work run first.
+    """
+    context = multiprocessing.get_context("spawn")
+    with context.Pool(1) as pool:
+        return pool.apply(_measure_in_this_process,
+                          (run_dir, name, start, end, repos, workers, suffix))
+
+
+def _measure_in_this_process(run_dir, name, start, end, repos, workers, suffix):
+    setup_logging()
     output = run_dir / f"{name}{suffix}"
     with isolated_tempdir(run_dir) as folder:
         stop, stats = threading.Event(), {}
