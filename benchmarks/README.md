@@ -50,7 +50,9 @@ overwrites an earlier one. The folder holds the run outputs and a
 
 Memory and disk figures are binary megabytes (MiB, 1,048,576 bytes) and the
 keys say so (`peak_rss_mib`, `peak_temp_disk_mib`); sizes in bytes say
-`_bytes`.
+`_bytes`. Each measured run executes in its own fresh process, because peak
+RSS covers the whole process and would otherwise include memory that earlier
+runs in the same invocation left allocated.
 
 ## How temporary disk is measured
 
