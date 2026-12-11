@@ -8,7 +8,7 @@
 
 **Pull filtered slices of the GitHub Archive on a laptop, without holding raw hours on disk.**
 
-`gharc` is a command-line tool and Python library that filters the [GitHub Archive](https://www.gharchive.org/) dataset. The archive holds every public GitHub event since 2011, several terabytes even compressed, and has no server-side filtering, so the usual options are downloading whole hours to disk or querying a warehouse mirror such as BigQuery. `gharc` filters during the download instead: each hourly archive is streamed through memory, filtered against your criteria, and written out as Parquet or JSONL. Peak local storage stays bounded by the downloads in flight at once, one temporary file per worker (each hourly archive is roughly 60 to 150 MB in 2024), so disk use scales with `--workers` rather than with how long a window you process.
+`gharc` is a command-line tool and Python library that filters the [GitHub Archive](https://www.gharchive.org/) dataset. The archive records GitHub's public event feed since 2011, several terabytes even compressed, and has no server-side filtering, so the usual options are downloading whole hours to disk or querying a warehouse mirror such as BigQuery. `gharc` filters as it goes instead: each hourly archive is downloaded to a temporary file, read line by line against your criteria, deleted, and only the matches are written out as Parquet or JSONL. Temporary storage stays bounded by the downloads in flight at once, one file per worker (each hourly archive is roughly 60 to 150 MB in 2024), so it scales with `--workers` rather than with how long a window you process; the output grows only with the matches.
 
 It is meant for researchers and students who need event-level GitHub data over long windows but do not have a warehouse account or the disk to hold raw months.
 
@@ -18,7 +18,7 @@ It is meant for researchers and students who need event-level GitHub data over l
 
 ## Key Features
 
-* **Bounded disk:** Peak local storage is the downloads in flight, one temporary file per worker (roughly 225 to 290 MB at the default 4 workers, about 85 MB with a single worker), and it does not grow with the length of the window. For selective filters the working memory stays under about 100 MB (52 to 70 MB in the latest benchmarks); a very wide or empty filter buffers more of each hour and uses more.
+* **Bounded disk:** Peak temporary storage is the downloads in flight, one temporary file per worker (roughly 225 to 290 MB at the default 4 workers, about 85 MB with a single worker), and it does not grow with the length of the window; only the output grows, with the matches. For selective filters the working memory stays under about 100 MB (52 to 70 MB in the latest benchmarks); a very wide or empty filter buffers more of each hour and uses more.
 * **Resumable downloads:** Recovers from network interruptions (common on residential connections) using HTTP Range requests.
 * **Parallel processing:** Hours in the range are downloaded and filtered across a thread pool.
 * **Filtering before parsing:** A byte-level token check rejects lines that cannot match before any JSON parsing. A line has to contain a token from each kind of filter you set (repositories and owners count as one), so pairing a repository with a common event type stays selective. With a selective filter most lines never reach the parser; a wide or empty filter gains nothing from this.
@@ -29,7 +29,7 @@ It is meant for researchers and students who need event-level GitHub data over l
 
 ## Performance
 
-Measured on 2026-11-18 at v0.2.0 on a Windows 11 laptop (12 logical cores, 16 GB RAM) over a typical residential connection. Reproducible scripts and the full results, including a same-night comparison with v0.1.5, are in [`benchmarks/`](benchmarks/RESULTS.md).
+Measured on 2026-11-18 at v0.2.0 on a Windows 11 laptop (12 logical cores, 16 GB RAM) over a typical residential connection. Reproducible scripts and the full results, including a same-night comparison with v0.1.5, are in [`benchmarks/`](benchmarks/RESULTS.md). Memory and disk figures from the benchmark scripts are binary megabytes (1 MB here = 1,048,576 bytes).
 
 A six-hour window of GHArchive (2024-01-01 00:00 to 06:00 UTC), filtered to `apache/spark` (mean of two runs):
 
