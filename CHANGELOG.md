@@ -19,9 +19,11 @@ follows [Semantic Versioning](https://semver.org/).
   hour. `--orgs` also no longer matches a repository name that has no owner
   part, so the prefilter and the full filter agree.
 - Ctrl+C also reaches a request still waiting for the server's response
-  headers, instead of waiting out the 134-second read timeout, including
-  requests made through an HTTP or HTTPS proxy and an HTTPS proxy's tunnel
-  setup. SOCKS proxies are not covered.
+  headers, instead of waiting out the 134-second read timeout. This also
+  covers requests made through an `http://` or `https://` proxy, including
+  the wait for the proxy to open the tunnel for an HTTPS download. SOCKS
+  proxies are not covered, and opening a connection and the TLS handshakes
+  stay bounded by the 34-second connect timeout.
 - `gharc convert` removes its temporary file even when writing the Parquet
   footer fails.
 
