@@ -229,17 +229,28 @@ def jsonl_to_parquet(input_path: str, output_path: str, batch_size: int = 10034)
             pq.write_table(EVENT_SCHEMA.empty_table(), tmp_path, compression='snappy')
 
         if writer is not None:
-            writer.close()
-            writer = None
+            # Detach before closing: if writing the footer fails, the cleanup
+            # below must not try to close the same writer a second time.
+            closing, writer = writer, None
+            closing.close()
         # The rename stays inside the cleanup so a destination that cannot be
         # replaced (open in another program on Windows, or a directory) does
         # not leave a full-size temporary file behind.
         os.replace(tmp_path, output_path)
     except BaseException:
-        if writer is not None:
-            writer.close()
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
+        # Cleanup must not replace the error that got us here, and the
+        # temporary file goes even if closing the writer fails again.
+        try:
+            if writer is not None:
+                writer.close()
+        except Exception:
+            pass
+        finally:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError as exc:
+                logger.warning(f"couldn't remove temporary file {tmp_path}: {exc}")
         raise
 
     logger.info(f"Converted {rows_written:,} rows from {input_path} to {output_path}")

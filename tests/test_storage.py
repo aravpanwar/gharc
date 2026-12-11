@@ -334,3 +334,34 @@ def test_jsonl_to_parquet_failed_replace_leaves_no_temp_file(tmp_path, monkeypat
 
     assert parquet_path.read_bytes() == before
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_jsonl_to_parquet_failed_footer_leaves_no_temp_file(tmp_path, monkeypatch):
+    from gharc import storage
+
+    jsonl_path = tmp_path / "events.jsonl"
+    parquet_path = tmp_path / "events.parquet"
+    jsonl_path.write_text(json.dumps(SAMPLE_EVENTS[0]) + "\n", encoding="utf-8")
+    storage.jsonl_to_parquet(str(jsonl_path), str(parquet_path))
+    before = parquet_path.read_bytes()
+    real_writer = storage.pq.ParquetWriter
+
+    class FooterFails:
+        """Closes the real file, then fails the way a footer write can."""
+
+        def __init__(self, *args, **kwargs):
+            self._writer = real_writer(*args, **kwargs)
+
+        def write_table(self, table):
+            self._writer.write_table(table)
+
+        def close(self):
+            self._writer.close()
+            raise OSError("footer write failed")
+
+    monkeypatch.setattr(storage.pq, "ParquetWriter", FooterFails)
+    with pytest.raises(OSError, match="footer write failed"):
+        storage.jsonl_to_parquet(str(jsonl_path), str(parquet_path))
+
+    assert parquet_path.read_bytes() == before
+    assert not list(tmp_path.glob("*.tmp"))
