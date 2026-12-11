@@ -15,6 +15,11 @@ reproduce them within reasonable variance.
   hardware); the benchmark scripts record the usable figure
 - Python 3.11.9, pyarrow 26.0.1, orjson installed
 
+Units: the memory and disk figures from `smoke.py`, `throughput.py` and
+`disk.py` are binary megabytes (1 MB here = 1,048,576 bytes), as the scripts
+compute them. The four-month table at the end comes from the Spark
+reproduction's own script, which reports decimal megabytes.
+
 ## Smoke test (`smoke.py`)
 
 Window: 2024-01-01 00:00 to 01:00 UTC (one hour), filtered to `apache/spark`.
@@ -47,8 +52,9 @@ Each version ran twice, interleaved (v0.2.0, v0.1.5, ..., v0.1.5, v0.2.0).
 | v0.2.0 | 4 | 41.6 s, 42.5 s | 0.143 | 14 | 70.2 MB |
 | v0.1.5 | 4 | 47.6 s, 45.5 s | 0.129 | 14 | 70.4 MB |
 
-Every run recovered the same 14 events, so neither the version nor the worker
-count changes what is written. The Parquet file is 63,620 bytes, or 63,601
+Every run recovered the same number of events, 14, so neither the version nor
+the worker count changed how many matches were found; the script counts the
+events rather than comparing their contents. The Parquet file is 63,620 bytes, or 63,601
 when four workers finish the hours in a different order and the rows compress
 slightly differently; this happened once for each version.
 
@@ -98,11 +104,13 @@ measured in the section above) rather than the total downloaded volume.
 
 The download script of the
 [Spark reproduction](https://github.com/aravpanwar/Spark_Codebase_Evolution/tree/main/redo)
-was re-run unchanged for January to April 2024 (2,904 hourly files) on
-v0.2.0 at 4 workers, and compared with that study's published gharc 0.1.4
-run of 2026-07-11:
+was re-run for January to April 2024 (2,904 hourly files) on v0.2.0 at 4
+workers, and compared with that study's published gharc 0.1.4 run of
+2026-07-11. The script was otherwise unchanged; it covers January to June by
+default, and its month list was limited to the first four months for this
+run:
 
-| Month | Events, 0.1.4 | Events, 0.2.0 | Wall clock, 0.1.4 | Wall clock, 0.2.0 | Peak temp disk, 0.2.0 |
+| Month | Events, 0.1.4 | Events, 0.2.0 | Wall clock, 0.1.4 | Wall clock, 0.2.0 | Peak temp disk, 0.2.0 (decimal MB) |
 |---|---|---|---|---|---|
 | 2024-01 | 6,143 | 6,143 | 106 min | 97 min | 538 MB |
 | 2024-02 | 5,498 | 5,498 | 109 min | 99 min | 521 MB |
@@ -113,5 +121,5 @@ run of 2026-07-11:
 Every month recovered exactly the same number of events. The run needed no
 restarts. Wall clock was 11 percent lower, but the two runs are months apart
 on a residential connection, so this too is read as no regression. Parquet
-sizes differ by under half a percent in either direction, from encoding rather
-than content.
+sizes differ by under half a percent in either direction; the outputs were
+compared by event count only, not row by row.

@@ -3,10 +3,11 @@ message: "If you use this software, please cite it as below."
 type: software
 title: "gharc: A stream-and-filter tool for the GitHub Archive"
 abstract: >-
-  gharc filters the GitHub Archive by streaming each hourly archive
-  through memory and writing only matching events to Parquet or JSONL.
-  Peak local storage stays bounded by the downloads in flight at once,
-  one temporary file per worker, rather than by the time range processed.
+  gharc filters the GitHub Archive hour by hour: each hourly archive is
+  downloaded to a temporary file, filtered line by line and deleted, and
+  only matching events are written to Parquet or JSONL. Peak temporary
+  storage stays bounded by the downloads in flight at once, one file per
+  worker, rather than by the time range processed.
 authors:
   - family-names: Panwar
     given-names: Arav
