@@ -175,7 +175,31 @@ class _StoppableConnection:
     the read timeout. The connection itself watches its socket while it waits
     for the headers, using the stop signal that process_single_hour leaves on
     the worker thread.
+
+    Through a proxy, an HTTPS request first asks the proxy to open a tunnel
+    and waits for its answer inside connect(), before any request is sent.
+    The new socket is therefore also watched from the moment it is connected
+    until connect() returns. Waiting for the TCP connection itself is still
+    bounded by the connect timeout, as there is no socket to close yet.
     """
+
+    _connecting = None
+
+    def _new_conn(self, *args, **kwargs):
+        sock = super()._new_conn(*args, **kwargs)
+        stop = getattr(_thread_local, "stop", None)
+        if isinstance(stop, _RunStop):
+            self._connecting = (stop, stop.watch_socket(sock))
+        return sock
+
+    def connect(self, *args, **kwargs):
+        try:
+            return super().connect(*args, **kwargs)
+        finally:
+            if self._connecting is not None:
+                stop, watched = self._connecting
+                self._connecting = None
+                stop.unwatch(watched)
 
     def getresponse(self, *args, **kwargs):
         stop = getattr(_thread_local, "stop", None)
@@ -208,10 +232,22 @@ class _StoppableAdapter(HTTPAdapter):
 
     def init_poolmanager(self, *args, **kwargs):
         super().init_poolmanager(*args, **kwargs)
-        self.poolmanager.pool_classes_by_scheme = {
-            "http": _StoppableHTTPConnectionPool,
-            "https": _StoppableHTTPSConnectionPool,
-        }
+        self.poolmanager.pool_classes_by_scheme = _STOPPABLE_POOLS
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        # Requests through a proxy (HTTP_PROXY, HTTPS_PROXY or the system
+        # settings) use a separate manager, which needs the same pools. SOCKS
+        # proxies bring their own pool classes and keep them.
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        if not proxy.lower().startswith("socks"):
+            manager.pool_classes_by_scheme = _STOPPABLE_POOLS
+        return manager
+
+
+_STOPPABLE_POOLS = {
+    "http": _StoppableHTTPConnectionPool,
+    "https": _StoppableHTTPSConnectionPool,
+}
 
 
 def download_resumable(url: str, temp_path: str, session: requests.Session,

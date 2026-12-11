@@ -176,6 +176,46 @@ def test_stop_wakes_a_request_still_waiting_for_its_headers():
         listener.close()
 
 
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_stop_wakes_a_request_waiting_on_a_silent_proxy(scheme):
+    # The proxy accepts the connection and never answers. For an http URL the
+    # request waits for headers through the proxy; for an https URL it waits
+    # inside connect() for the proxy to open a tunnel.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    accepted = []
+    threading.Thread(target=lambda: accepted.append(listener.accept()), daemon=True).start()
+    proxy = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    url = f"{scheme}://data.example.test/hour.json.gz"
+    stop = _RunStop()
+
+    try:
+        with patch.dict("os.environ", {"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy,
+                                       "NO_PROXY": ""}), \
+                patch("gharc.streamer.get_url_for_time", return_value=url), \
+                patch("gharc.streamer._thread_local", threading.local()):
+            thread, outcome = _run_in_thread(
+                lambda: process_single_hour(datetime(2024, 1, 1), None, None, stop=stop)
+            )
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not stop._sockets:
+                time.sleep(0.02)
+            assert accepted, "the request never reached the proxy"
+            assert stop._sockets, "the request was not watched while waiting"
+            stopped_at = time.monotonic()
+            stop.set()
+            thread.join(5)
+
+        assert not thread.is_alive()
+        assert time.monotonic() - stopped_at < 3
+        assert isinstance(outcome.get("error"), _HourStopped)
+    finally:
+        for conn, _ in accepted:
+            conn.close()
+        listener.close()
+
+
 def test_retry_sleep_raises_once_the_worker_is_stopped():
     stop = threading.Event()
     stop.set()
