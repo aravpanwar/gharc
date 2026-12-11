@@ -12,12 +12,16 @@ follows [Semantic Versioning](https://semver.org/).
   checkpoint, so the rerun resumes without duplicating rows. Before, the run
   carried on and the rerun could write some rows twice. A rerun that finds
   every hour already done also removes the state file.
-- The prefilter keeps lines that spell a repository or owner with an escaped
-  slash (`apache\/spark`, valid JSON for the same name), and `--orgs` no
-  longer matches a repository name that has no owner part, so the prefilter
-  and the full filter agree.
+- The prefilter no longer drops lines that spell a repository, owner, login
+  or event type with a JSON escape (`apache\/spark`, `apache/spark`),
+  which is valid JSON for the same value: a line with such an escape now
+  goes to the parser. This costs about half a second of processing per busy
+  hour. `--orgs` also no longer matches a repository name that has no owner
+  part, so the prefilter and the full filter agree.
 - Ctrl+C also reaches a request still waiting for the server's response
-  headers, instead of waiting out the 134-second read timeout.
+  headers, instead of waiting out the 134-second read timeout, including
+  requests made through an HTTP or HTTPS proxy and an HTTPS proxy's tunnel
+  setup. SOCKS proxies are not covered.
 - `gharc convert` removes its temporary file even when writing the Parquet
   footer fails.
 
