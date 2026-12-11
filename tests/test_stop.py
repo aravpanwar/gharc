@@ -1,5 +1,6 @@
 """Stopping a run must reach hours that are blocked in the network layer."""
 import http.server
+import socket
 import threading
 import time
 from datetime import datetime
@@ -130,6 +131,39 @@ def test_stop_cuts_short_a_retry_backoff(serve):
     assert not thread.is_alive()
     assert time.monotonic() - stopped_at < 3
     assert isinstance(outcome.get("error"), _HourStopped)
+
+
+def test_stop_wakes_a_request_still_waiting_for_its_headers():
+    # The server accepts the connection and never answers, so requests has no
+    # response to hand back and the read is blocked inside the connection.
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    accepted = []
+    threading.Thread(target=lambda: accepted.append(listener.accept()), daemon=True).start()
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}/hour.json.gz"
+    stop = _RunStop()
+
+    try:
+        with patch("gharc.streamer.get_url_for_time", return_value=url):
+            thread, outcome = _run_in_thread(
+                lambda: process_single_hour(datetime(2024, 1, 1), None, None, stop=stop)
+            )
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and not stop._sockets:
+                time.sleep(0.02)
+            assert stop._sockets, "the request never reached the header wait"
+            stopped_at = time.monotonic()
+            stop.set()
+            thread.join(5)
+
+        assert not thread.is_alive()
+        assert time.monotonic() - stopped_at < 3
+        assert isinstance(outcome.get("error"), _HourStopped)
+    finally:
+        for conn, _ in accepted:
+            conn.close()
+        listener.close()
 
 
 def test_retry_sleep_raises_once_the_worker_is_stopped():

@@ -9,6 +9,8 @@ import socket
 import tempfile
 from datetime import datetime
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.util.retry import Retry
 from tqdm import tqdm
 from .utils import get_url_for_time, date_range, logger
@@ -55,7 +57,7 @@ def get_robust_session():
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=["HEAD", "GET", "OPTIONS"]
     )
-    adapter = HTTPAdapter(max_retries=retry_strategy)
+    adapter = _StoppableAdapter(max_retries=retry_strategy)
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     return session
@@ -138,7 +140,10 @@ class _RunStop(threading.Event):
 
     def watch(self, response):
         """Track a streaming response's socket; returns a handle for unwatch."""
-        sock = _response_socket(response)
+        return self.watch_socket(_response_socket(response))
+
+    def watch_socket(self, sock):
+        """Track a socket directly; returns a handle for unwatch."""
         if sock is None:
             return None
         with self._lock:
@@ -160,6 +165,54 @@ class _RunStop(threading.Event):
             self._sockets.clear()
         for sock in sockets:
             _shut(sock)
+
+
+class _StoppableConnection:
+    """Mixin that lets a stop reach a request still waiting for its headers.
+
+    requests hands back a response only once the headers have arrived, so the
+    response's socket can be watched only after that. A server that accepts
+    the request and never answers would otherwise hold a stopped worker until
+    the read timeout. The connection itself watches its socket while it waits
+    for the headers, using the stop signal that process_single_hour leaves on
+    the worker thread.
+    """
+
+    def getresponse(self, *args, **kwargs):
+        stop = getattr(_thread_local, "stop", None)
+        watched = stop.watch_socket(self.sock) if isinstance(stop, _RunStop) else None
+        try:
+            return super().getresponse(*args, **kwargs)
+        finally:
+            if watched is not None:
+                stop.unwatch(watched)
+
+
+class _StoppableHTTPConnection(_StoppableConnection, HTTPConnection):
+    pass
+
+
+class _StoppableHTTPSConnection(_StoppableConnection, HTTPSConnection):
+    pass
+
+
+class _StoppableHTTPConnectionPool(HTTPConnectionPool):
+    ConnectionCls = _StoppableHTTPConnection
+
+
+class _StoppableHTTPSConnectionPool(HTTPSConnectionPool):
+    ConnectionCls = _StoppableHTTPSConnection
+
+
+class _StoppableAdapter(HTTPAdapter):
+    """requests adapter whose connections let a stop wake the header wait."""
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {
+            "http": _StoppableHTTPConnectionPool,
+            "https": _StoppableHTTPSConnectionPool,
+        }
 
 
 def download_resumable(url: str, temp_path: str, session: requests.Session,
@@ -257,7 +310,9 @@ def process_single_hour(dt: datetime, repos: list, event_types: list,
     an absent hour apart from an hour that simply had no matches. Setting
     ``stop`` from another thread makes the hour raise at its next downloaded
     chunk, retry, backoff or archive line; a run's ``_RunStop`` also wakes a
-    read that is blocked on a stalled connection.
+    read that is blocked on a stalled connection, including one still waiting
+    for the response headers. Opening a connection is bounded by the connect
+    timeout instead.
     """
     url = get_url_for_time(dt)
     groups = prefilter_groups(repos, event_types, orgs, actors)
