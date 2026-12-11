@@ -42,6 +42,9 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.24339555
     description: DOI for v0.2.0
+  - type: doi
+    value: 10.5281/zenodo.25095030
+    description: DOI for v0.2.1
 keywords:
   - github
   - mining-software-repositories
