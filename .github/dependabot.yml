@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Only the workflow actions get version updates. The Python dependencies
+  # are lower bounds, and a library shouldn't raise them just because a
+  # newer release exists; they move when a fix or a feature needs it, and
+  # the minimum-versions CI job checks that they still work.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
