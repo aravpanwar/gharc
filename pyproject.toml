@@ -32,10 +32,10 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Information Analysis",
 ]
 dependencies = [
-    "requests>=2.28.0",
+    "requests>=2.33.0",
     "click>=8.0.0",
-    "pyarrow>=12.0.0",
-    "tqdm>=4.65.0",
+    "pyarrow>=17.0.0",
+    "tqdm>=4.66.3",
 ]
 
 [project.urls]
@@ -47,8 +47,8 @@ dependencies = [
 gharc = "gharc.cli:main"
 
 [project.optional-dependencies]
-fast = ["orjson>=3.9.0"]
-test = ["pytest>=7.0"]
+fast = ["orjson>=3.11.6"]
+test = ["pytest>=9.0.3"]
 bench = ["psutil>=5.9.0"]
 
 [tool.setuptools_scm]

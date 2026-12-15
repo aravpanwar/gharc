@@ -11,6 +11,25 @@ follows [Semantic Versioning](https://semver.org/).
   line. The old summary said gharc pulls slices "without holding raw hours
   on disk", but each worker holds one raw hour on disk while filtering it.
 
+### Security
+- The lowest allowed dependency versions now leave out releases with
+  published vulnerabilities: requests 2.33.0, pyarrow 17.0.0, tqdm 4.66.3,
+  orjson 3.11.6 (the `fast` extra) and pytest 9.0.3 (the `test` extra). The
+  one gharc could actually reach is in requests before 2.31.0, which could
+  send proxy credentials to the destination server after a redirect. The
+  others sit in code gharc doesn't call, but security scanners flag the old
+  ranges either way. pyarrow 14.0.1 already fixes the Parquet reader flaw;
+  17.0.0 also clears an advisory that databases file under pyarrow but that
+  affects Arrow's R package. A new CI job runs the tests at these lowest
+  versions on Python 3.10.
+- orjson has advisories published on 2026-12-10 with no fixed release yet.
+  gharc only calls `orjson.loads` on bytes, so the overflows in
+  `orjson.dumps` and the released `memoryview` case don't apply. The
+  remaining one, a key-hash collision in `loads`, could at worst file a
+  value under the wrong field and make gharc keep or drop an event wrongly.
+  Installing without the `fast` extra avoids orjson entirely; the lower
+  bound will move once a fix is released.
+
 ## [0.2.1] - 2026-12-11
 
 ### Fixed
