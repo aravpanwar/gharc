@@ -6,6 +6,10 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `SECURITY.md` explains how to report a vulnerability privately and what
+  is in scope.
+
 ### Changed
 - The PyPI summary says what gharc does, matching the README's opening
   line. The old summary said gharc pulls slices "without holding raw hours
