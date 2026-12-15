@@ -17,15 +17,15 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Security
 - The lowest allowed dependency versions now leave out releases with
-  published vulnerabilities: requests 2.33.0, pyarrow 17.0.0, tqdm 4.66.3,
+  published vulnerabilities: requests 2.33.0, pyarrow 23.0.1, tqdm 4.66.3,
   orjson 3.11.6 (the `fast` extra) and pytest 9.0.3 (the `test` extra). The
   one gharc could actually reach is in requests before 2.31.0, which could
   send proxy credentials to the destination server after a redirect. The
   others sit in code gharc doesn't call, but security scanners flag the old
   ranges either way. pyarrow 14.0.1 already fixes the Parquet reader flaw;
-  17.0.0 also clears an advisory that databases file under pyarrow but that
-  affects Arrow's R package. A new CI job runs the tests at these lowest
-  versions on Python 3.10.
+  23.0.1 also clears two advisories that databases file under pyarrow but
+  that affect Arrow's R package and C++ library only. A new CI job runs the
+  tests at these lowest versions on Python 3.10.
 - orjson has advisories published on 2026-12-10 with no fixed release yet.
   gharc only calls `orjson.loads` on bytes, so the overflows in
   `orjson.dumps` and the released `memoryview` case don't apply. The
